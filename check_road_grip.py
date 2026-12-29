@@ -26,21 +26,29 @@ APP_TOKEN = os.getenv("APP_TOKEN")
 tz = ZoneInfo("America/Chicago")
 
 # json endpoint to open data portal
-API_URL = "https://data.austintexas.gov/resource/ypbq-i42h.json?$order=timestamp%20DESC&$limit=1"
+API_URL = "https://data.austintexas.gov/resource/ypbq-i42h.json"
 
 # road conditions dashboard for linking to
 DASHBOARD_URL = "https://charlie-henry.github.io/atx-road-conditions-website"
 
+def get_latest_readings(sensors):
+    """Newest reading per sensor from the last 15 minutes, in one request."""
+    since = (datetime.now(tz) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%S")
+    ids = ",".join(s["id"] for s in sensors)
+    params = {
+        "$where": f"timestamp > '{since}' AND sensor_id in({ids})",
+        "$order": "timestamp DESC",
+        "$limit": 500,
+    }
+    headers = {"X-App-Token": APP_TOKEN} if APP_TOKEN else None
+    response = requests.get(API_URL, params=params, headers=headers, timeout=60)
+    handle_response(response)
+    latest = {}
+    for row in response.json():
+        latest.setdefault(str(row["sensor_id"]), row)   # first row = newest
+    return latest
 
-def get_latest_data_from_sensor(sensor):
-    if APP_TOKEN:
-        headers = {"X-App-Token": APP_TOKEN}
-    else:
-        headers = None
-        print("No open data portal app token supplied.")
-    response = requests.get(
-        API_URL + f"&$where=sensor_id={sensor['id']}", headers=headers
-    )
+def handle_response(response):
     if response.status_code != 200:
         if 400 <= response.status_code < 500:
             response.raise_for_status()  # 400 errors will be raised as exceptions
@@ -51,7 +59,6 @@ def get_latest_data_from_sensor(sensor):
                 f"{response.status_code} error from open data portal API, exiting quietly."
             )
             sys.exit(0)
-    return response.json()[0]
 
 
 def check_stored_data(conn, sensor):
@@ -96,9 +103,13 @@ def main():
     # Calculate the time 10 minutes ago
     ten_minutes_ago = now - timedelta(minutes=10)
     bsky_client = None
+    latest = get_latest_readings(SENSOR_NAMES)
     for sensor in SENSOR_NAMES:
         text = None
-        latest_data_from_sensor = get_latest_data_from_sensor(sensor)
+        latest_data_from_sensor = latest.get(sensor["id"])
+        if latest_data_from_sensor is None:
+            print(f"No reading in the last 15 minutes from sensor {sensor['id']}, skipping.")
+            continue
         if latest_data_from_sensor["condition_text_displayed"] in CONDITION_CODES:
             condition = CONDITION_CODES[
                 latest_data_from_sensor["condition_text_displayed"]
